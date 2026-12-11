@@ -13,6 +13,7 @@ use std::sync::mpsc::{self, Receiver, RecvTimeoutError, Sender};
 use std::sync::{Arc, Mutex};
 use std::time::{Duration, Instant};
 
+use eframe::App;
 use eframe::egui::{self, Vec2, ViewportCommand};
 use ksni::blocking::{Handle, TrayMethods};
 use ksni::menu::{CheckmarkItem, StandardItem};
@@ -321,6 +322,10 @@ impl eframe::App for TrayWindow<'_> {
         self.tray.sync_lighting(self.launcher.device());
 
         eframe::App::update(self.launcher, ctx, frame);
+    }
+
+    fn on_exit(&mut self, gl: Option<&eframe::glow::Context>) {
+        self.launcher.on_exit(gl);
     }
 }
 

@@ -39,6 +39,10 @@ static PROFILE_NAME: LazyLock<Mutex<String>> =
     LazyLock::new(|| Mutex::new(String::new()));
 static LAST_MIXER_REFRESH: LazyLock<Mutex<Instant>> =
     LazyLock::new(|| Mutex::new(Instant::now()));
+/// EQ A/B compare: `Some` while the 10 bands are temporarily flat,
+/// holding the band values to restore afterwards.
+static EQ_COMPARE: LazyLock<Mutex<Option<[f32; 10]>>> =
+    LazyLock::new(|| Mutex::new(None));
 
 /// How often the UI checks for state the device pushed on its own
 /// (hardware buttons, cascading changes after writes).
@@ -51,6 +55,10 @@ const MIXER_REFRESH_INTERVAL: Duration = Duration::from_secs(1);
 pub struct BlasterApp(pub BlasterXG6);
 
 impl eframe::App for BlasterApp {
+    fn on_exit(&mut self, _gl: Option<&eframe::glow::Context>) {
+        end_eq_compare(&self.0);
+    }
+
     fn update(&mut self, ctx: &egui::Context, _frame: &mut eframe::Frame) {
         #[cfg(debug_assertions)]
         if ctx.input(|i| i.key_pressed(egui::Key::D)) {
@@ -74,6 +82,7 @@ impl eframe::App for BlasterApp {
                 ui.horizontal_centered(|ui| {
                     // Reset All Button
                     if ui.button("Reset All").clicked() {
+                        end_eq_compare(&self.0);
                         let _ = self.0.reset();
                     }
 
@@ -89,6 +98,7 @@ impl eframe::App for BlasterApp {
                                 return;
                             };
 
+                            end_eq_compare(&self.0);
                             match self.0.apply_profile(path.clone()) {
                                 Ok(()) => remember_last_profile(&path),
                                 Err(error) => {
@@ -110,6 +120,7 @@ impl eframe::App for BlasterApp {
                                 return;
                             };
 
+                            end_eq_compare(&self.0);
                             match self.0.save_profile(path.clone()) {
                                 Ok(()) => remember_last_profile(&path),
                                 Err(error) => {
@@ -227,6 +238,17 @@ fn nav_pane(
     });
 }
 
+/// Ends an active EQ compare by writing the stored band values back.
+/// Does nothing while not comparing.
+fn end_eq_compare(blaster: &BlasterXG6) {
+    let Some(saved) = EQ_COMPARE.lock().unwrap().take() else {
+        return;
+    };
+    for (&band, &value) in FeatureId::EQ_BANDS.iter().zip(saved.iter()) {
+        let _ = blaster.set_feature(band, Some(value));
+    }
+}
+
 fn sbx_pane(blaster: &BlasterXG6, ui: &mut egui::Ui) {
     ui.columns(2, |columns| {
         // SBX Features
@@ -245,6 +267,7 @@ fn eq_features(blaster: &BlasterXG6, ui: &mut egui::Ui) {
         .iter()
         .map(|&id| blaster.feature(id))
         .collect();
+    let comparing = EQ_COMPARE.lock().unwrap().is_some();
 
     ui.vertical_centered_justified(|ui| {
         ui.horizontal(|ui| {
@@ -272,14 +295,16 @@ fn eq_features(blaster: &BlasterXG6, ui: &mut egui::Ui) {
                     );
                 });
 
-                let drag_value = ui.add(drag_value!(
+                // the bands are flat while comparing, the pre-amp stays editable
+                let enabled = !(comparing && band.id != FeatureId::EqPreAmp);
+                let drag_value = ui.add_enabled(enabled, drag_value!(
                     &mut value,
                     suffix = " dB",
                     decimals = 1,
                     step = 0.1,
                     range = -12.0..=12.0
                 ));
-                let slider = ui.add(slider!(
+                let slider = ui.add_enabled(enabled, slider!(
                     &mut value,
                     vertical = false,
                     decimals = 1,
@@ -376,6 +401,22 @@ fn sbx_features(blaster: &BlasterXG6, ui: &mut egui::Ui) {
             let eq_toggle = toggle_button!(ui, eq_enabled, "Equalizer", width = full);
             if eq_toggle.clicked() {
                 let _ = blaster.set_feature(FeatureId::EqToggle, None);
+            }
+            // column 3: in the narrow middle column it would push the sliders out
+            ui.label("");
+            let comparing = EQ_COMPARE.lock().unwrap().is_some();
+            if toggle_button!(ui, comparing, "Compare").clicked() {
+                if comparing {
+                    end_eq_compare(blaster);
+                } else {
+                    let saved: [f32; 10] = std::array::from_fn(|index| {
+                        blaster.feature(FeatureId::EQ_BANDS[index]).value()
+                    });
+                    *EQ_COMPARE.lock().unwrap() = Some(saved);
+                    for &band in FeatureId::EQ_BANDS {
+                        let _ = blaster.set_feature(band, Some(0.0));
+                    }
+                }
             }
             ui.end_row();
         });
@@ -488,6 +529,7 @@ fn autoeq_pane(blaster: &BlasterXG6, ui: &mut egui::Ui) {
                                 );
                                 let apply_button = ui.button(RichText::new("Apply Profile"));
                                 if apply_button.clicked() {
+                                    end_eq_compare(blaster);
                                     // every band is written, otherwise 0 dB bands would keep their old value
                                     for (index, gain) in result.ten_band_eq.iter().enumerate() {
                                         let _ = blaster.set_feature(FeatureId::EQ_BANDS[index], Some(*gain));
@@ -1250,6 +1292,12 @@ impl Launcher {
 }
 
 impl eframe::App for Launcher {
+    fn on_exit(&mut self, gl: Option<&eframe::glow::Context>) {
+        if let Some(app) = &mut self.app {
+            app.on_exit(gl);
+        }
+    }
+
     fn update(&mut self, ctx: &egui::Context, frame: &mut eframe::Frame) {
         if let Some(app) = &mut self.app {
             app.update(ctx, frame);
