@@ -1,6 +1,6 @@
 [package]
 name = "linuxblaster_control"
-version = "2.4.1"
+version = "2.5.0"
 edition = "2024"
 description = "Control the Creative Sound BlasterX G6 on Linux: SBX, equalizer, microphone, mixer, lighting"
 license = "MIT"
